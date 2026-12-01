@@ -41,17 +41,21 @@ Data is split by how it is produced, not by dimension.
 | Shell: walls, floors, openings, ceiling | solving redundant tape, lidar and photo measurements | `measurements.json` → `plan.json` → `geometry.usda` | floorplan solver |
 | Contents: furniture, cabinets, shelves | authoring, single readings | `contents.usda` | editor, Claude Code |
 | Devices: lights, sensors | authoring | `devices.usda` | editor, Claude Code |
-| Thermal: W/K, U-values | `heat_loss.py` | `thermal.usda` | HA scripts |
+| Thermal: U-values, glazing U and g, materials, thermal mass | measurement (FLIR, joiner, construction records), authored | `thermal.usda` | editor, Claude Code |
 
 ```
 floorplan repo                                   HA config/floormap/
 measurements.json ─solver─► plan.json ─export─► geometry.usda ─┐
                                                  contents.usda ─┤ sublayers
-                                                 devices.usda  ─┼──► flat.usda
+                                                 devices.usda  ─┼──► home.usda
                                                  thermal.usda  ─┘
 ```
 
 - `geometry.usda` is generated and never edited by hand.
+- `thermal.usda` holds static properties of building elements as `over`s on the generated wall
+  and opening prims: `floormap:u_value`, `floormap:g_value`, material, each with a source.
+  Fitted estimates, such as per-room W/K from `heat_loss.py`, stay in HA entities
+  (`sensor.<room>_heat_loss`), not in USD.
 - Authored items anchor to the shell or to other items through USD relationships, so a re-solve
   carries them with the wall they hang on.
 - The 2D map is a horizontal section of the composed stage. Nothing 3D passes through a 2D file.
@@ -156,10 +160,11 @@ The numbers in the example are illustrative, not solver output.
 
 ### USD conventions
 
-- Stage: `metersPerUnit = 1`, `upAxis = "Z"`. USD `x` = plan `x` (east), USD `y` = −plan `y`
+- Stage: `metersPerUnit = 1`, `upAxis = "Z"`, `defaultPrim = "Home"`. The root layer is
+  `home.usda`. USD `x` = plan `x` (east), USD `y` = −plan `y`
   (north), `z` = height above the floor's `elevation`.
-- Prim paths: `/Flat/<floor>/Rooms/<room>`, `/Flat/<floor>/Walls/<wall>`,
-  `/Flat/<floor>/Openings/<id>`, `/Flat/<floor>/Contents/<id>`, `/Flat/<floor>/Devices/<id>`.
+- Prim paths: `/Home/<floor>/Rooms/<room>`, `/Home/<floor>/Walls/<wall>`,
+  `/Home/<floor>/Openings/<id>`, `/Home/<floor>/Contents/<id>`, `/Home/<floor>/Devices/<id>`.
 - Walls are meshes extruded from the centreline at their thickness to the floor height, with
   openings cut out.
 - Lights are UsdLux prims:
@@ -221,7 +226,8 @@ Vite page. floormap bundles the same component.
 - `custom_components/floormap`, installed as one HACS integration.
 - No USD library. The integration treats layers as files. The card reads and edits them through
   the Rust `openusd` WebAssembly module, and the integration stores the result.
-- The stage lives in `config/floormap/`. `.storage/floormap` holds only UI state: the last view per
+- The stage lives in `config/floormap/` as five fixed layers: `home.usda` (root, sublayers the
+  rest), `geometry.usda`, `devices.usda`, `contents.usda`, `thermal.usda`. `.storage/floormap` holds only UI state: the last view per
   dashboard and editor preferences.
 - Websocket API:
   - `floormap/stage/get` returns the composed stage and each layer's content hash.
@@ -252,7 +258,7 @@ Vite page. floormap bundles the same component.
 |---|---|---|
 | Lights | state, brightness, colour (`rgb`, `xy`, `color_temp`) | floor-plane illuminance |
 | Temperature (rooms) | room temperature sensors | flat fill per room |
-| Temperature (model) | room sensors, outdoor temperature, `thermal.usda` | steady-state field |
+| Temperature (model) | room sensors, outdoor temperature, `thermal.usda`, `sensor.<room>_heat_loss` | steady-state field |
 | Air | CO2, humidity | per-room fill and sensor dots |
 | Heat loss | `sensor.<room>_heat_loss` | W/K per m² of outside wall; replaces the ha-floorplan dashboard |
 
@@ -269,7 +275,10 @@ Vite page. floormap bundles the same component.
     and are flagged.
 - **Temperature model:**
   - A mesh over the plan, with each room pinned at its sensor reading.
-  - Outside walls lose heat to the outdoor temperature at the room's W/K.
+  - Outside walls lose heat to the outdoor temperature: U × area where the wall or opening has a
+    `u_value` in `thermal.usda`, otherwise the room's fitted W/K from its heat-loss sensor.
+  - The view shows each room's sum of U × A against its fitted W/K. A gap points at a survey
+    error or at air leakage.
   - Party walls border heated neighbours. Open doorways couple rooms.
   - The view is labelled as modelled.
 
