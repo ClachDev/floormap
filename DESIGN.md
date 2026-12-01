@@ -295,7 +295,7 @@ keep both routes consistent.
    - `plan.json` v0: centreline graph, openings, outdoor; port `render.py` and HA's
      `scripts/flat_plan_svg.py` (task 767).
 3. Survey the readings `check()` lists, using the editor (task 766, Michael).
-4. USD exporter: `plan.json` → `geometry.usda`.
+4. USD exporter: `plan.json` → `geometry.usda` (task 768).
 5. floormap integration scaffold: stage in `config/floormap/`, websocket API, file watcher,
    pytest on `pytest-homeassistant-custom-component`.
 6. Card shell: section render, view switcher, room zoom, live entity dots.
