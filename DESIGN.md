@@ -48,6 +48,7 @@ copies in `solver.py` and `render.py`. Every value carries a `source`: `tape`, `
 | Key | Holds |
 |---|---|
 | `parameters` | named values the solver estimates, each with a prior, sigma and source: wall thicknesses (`t_ext`, `t_int`, `t_party`, `t_stair`, `t_hall`), the slant angle `alpha`, `ceiling`, `door_height` |
+| `sketch` | initial-guess position per corner; the solver starts from it |
 | `rooms` | name, HA `area_id`, corner ids in order |
 | `faces` | from/to corner, room, thickness parameter, `kind` (exterior, party, stair, interior) |
 | `constraints` | horizontal, vertical, angle (to a parameter), parallel_offset (a thickness parameter apart), collinear; each with `basis` and `source` |
@@ -169,8 +170,20 @@ The numbers in the example are illustrative, not solver output.
 Vite page. floormap bundles the same component.
 
 - Underlays: the occupancy map and plan images, each toggleable, placed by the solved transforms.
-- Sketching: add rooms by clicking corners, split edges, delete. Dragging a corner moves only its
-  free degrees of freedom; the solve runs on release.
+- Sketching: add rooms by clicking corners, split edges, delete.
+  - Corner positions are stored as `sketch` initial guesses in `measurements.json`. The solver
+    initialises from them, never from reference pixels.
+  - Dragging a corner pins it while held. On release it keeps the dropped `sketch` position: a
+    free corner stays, a constrained one springs back. Dragging never creates constraints.
+- Grid: off, a plan grid with spacing that adapts to zoom, or a grid aligned to a chosen face
+  (the flat's slant walls).
+- Snapping, in priority order: corners, midpoints, intersections, perpendicular foot, on a face or
+  its extension, angle (0°, 90°, angle parameters), occupancy-map segments, grid. Alt or a touch
+  toggle disables it.
+- While drawing, snaps create the matching constraints (`basis: observed`, `source: sketch`), with
+  their own glyph. `check()` lists them as unverified relations. A toolbar toggle turns this off.
+- References: add a plan image, scale it from two points, pick corners on it; draw occupancy-map
+  segments and assign them to faces.
 - Constraints: select faces and apply a constraint kind with its basis and source. Constraints
   show as glyphs.
 - Dimensions: select a face or a face pair and type the taped value. Unmeasured lengths show as
@@ -260,7 +273,7 @@ keep both routes consistent.
 1. floorplan (task 764): `measurements.json`, TypeScript solver with parity against `solver.py`,
    parameters, the `L_w` split, `check()`.
 2. floorplan, in parallel once step 1 lands:
-   - the survey editor (component and standalone app);
+   - the survey editor, component and standalone app (task 765);
    - `plan.json` v0: centreline graph, openings, outdoor; port `render.py` and HA's
      `scripts/flat_plan_svg.py`.
 3. Survey the readings `check()` lists, using the editor.
