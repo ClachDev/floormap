@@ -275,8 +275,8 @@ keep both routes consistent.
 2. floorplan, in parallel once step 1 lands:
    - the survey editor, component and standalone app (task 765);
    - `plan.json` v0: centreline graph, openings, outdoor; port `render.py` and HA's
-     `scripts/flat_plan_svg.py`.
-3. Survey the readings `check()` lists, using the editor.
+     `scripts/flat_plan_svg.py` (task 767).
+3. Survey the readings `check()` lists, using the editor (task 766, Michael).
 4. USD exporter: `plan.json` → `geometry.usda`.
 5. floormap integration scaffold: stage in `config/floormap/`, websocket API, file watcher,
    pytest on `pytest-homeassistant-custom-component`.
