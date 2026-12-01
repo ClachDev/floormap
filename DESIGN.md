@@ -1,0 +1,250 @@
+# floormap
+
+A Home Assistant integration and card that draws the flat from one measured 3D model, with every
+light and sensor at its real position and live data on top. Views show lights, temperature, air
+quality and heat loss. The model holds several floors, takes new views as modules, and Claude Code
+reads and edits it directly.
+
+## Repositories
+
+| Repo | Owns |
+|---|---|
+| `~/Projects/floorplan` | the building shell: measurements, solver, `plan.json`, the USD exporter, `plan.html` |
+| `~/Projects/floormap` | the HA integration, the card, the authored USD layers' schema |
+
+Both are local git repositories.
+
+## Data model
+
+Data is split by how it is produced, not by dimension.
+
+| Data | Produced by | File | Owner |
+|---|---|---|---|
+| Shell: walls, floors, openings, ceiling | solving redundant tape, lidar and photo measurements | `measurements.json` → `plan.json` → `geometry.usda` | floorplan solver |
+| Contents: furniture, cabinets, shelves | authoring, single readings | `contents.usda` | editor, Claude Code |
+| Devices: lights, sensors | authoring | `devices.usda` | editor, Claude Code |
+| Thermal: W/K, U-values | `heat_loss.py` | `thermal.usda` | HA scripts |
+
+```
+floorplan repo                                   HA config/floormap/
+measurements.json ─solver─► plan.json ─export─► geometry.usda ─┐
+                                                 contents.usda ─┤ sublayers
+                                                 devices.usda  ─┼──► flat.usda
+                                                 thermal.usda  ─┘
+```
+
+- `geometry.usda` is generated and never edited by hand.
+- Authored items anchor to the shell or to other items through USD relationships, so a re-solve
+  carries them with the wall they hang on.
+- The 2D map is a horizontal section of the composed stage. Nothing 3D passes through a 2D file.
+
+### `measurements.json` (floorplan repo, `data/`)
+
+The single input to the solver. It replaces `survey.json` and the hand copies in `solver.py` and
+`render.py`. Every value carries a `source`: `tape`, `lidar`, `photo` or `assumed`.
+
+| Key | Holds |
+|---|---|
+| `ceiling` | storey height (2.426 m, taped) |
+| `rooms` | name, HA `area_id`, corner ids in order |
+| `faces` | from/to corner, direction class (H, V, slant A, square-to-slant B, F), taped length, wall thickness |
+| `walls` | face pairs that form one wall, and the wall `kind` |
+| `offsets` | taped face-to-face and face-to-point distances, with sigma |
+| `openings` | face, corner measured from, offset, width, height, sill, kind, swing; source per field |
+| `lidar` | map file and fitted segments, each assigned to a face |
+| `photo` | 2020-plan image and pixel picks per corner |
+| `outdoor` | outdoor areas by corner ids, with a `kind` |
+
+Taped furniture sizes do not belong here. They go on the item in `contents.usda` with
+`source = "tape"`. `measurements.json` holds only what the solver fits jointly.
+
+### Solver
+
+- Unknowns stay as room corners on the inner wall faces. Tape and lidar measure faces.
+- Constraints and weights are unchanged: direction (2 mm), tape (1 cm), wall pairs parallel and a
+  thickness apart (5 mm), lidar lines after a solved similarity transform (10 cm), 2020-plan
+  lengths as priors (12 cm).
+- After the solve, a graph builder computes the wall centrelines:
+  1. Offset each face outwards by half its wall thickness.
+  2. Intersect neighbouring offset lines to get centreline corners.
+  3. Merge corners within 2 cm into shared nodes.
+  4. Split a wall at a new node where another room's corner meets it mid-way (T-junction).
+
+  A test checks that every face pair in `walls` yields exactly one shared centreline wall.
+
+### `plan.json` (v0, revised in place)
+
+The solver report. Only the USD exporter and `render.py` read it.
+
+```json
+{
+  "units": "m",
+  "frame": {"x": "plan east", "y": "plan south", "north_deg": null},
+  "floors": [{
+    "id": "main", "elevation": 0, "height": 2.426,
+    "nodes":   {"n07": [-4.186, 0.0]},
+    "walls":   {"L_w__O_e": {"a": "n07", "b": "n12", "thickness": 0.10,
+                             "kind": "interior", "faces": ["L_w", "O_e"]}},
+    "rooms":   {"living_room": {"name": "Living room", "area_id": "living_room",
+                                "nodes": ["n03", "n04", "n09", "n07"],
+                                "inner": [[-4.137, 0.0]], "area": 18.20}},
+    "openings": [{"wall": "L_w__O_e", "from": "n07", "offset": 0.71, "width": 0.722,
+                  "height": 1.958, "sill": 0.163, "kind": "door", "swing": "out",
+                  "source": {"width": "tape", "offset": "lidar"}}],
+    "outdoor": [{"id": "balcony", "kind": "balcony", "points": []}]
+  }],
+  "faces": {"L_n": {"room": "living_room", "taped": 4.137, "length": 4.1367,
+                    "sigma": 0.0098, "source": "tape"}},
+  "solve": {"alpha_deg": 18.32, "lidar": {"phi_deg": 0.015, "t": [], "scale": 1.0056},
+            "residuals": {}}
+}
+```
+
+The numbers in the example are illustrative, not solver output.
+
+- `nodes` and `walls` are shared, so neighbouring rooms reference one wall.
+- Wall ids join their face ids with `__`, so they are valid USD prim names and survive a re-solve.
+- `walls[].kind` is `exterior`, `party`, `stair` or `interior`. It is the boundary type the
+  temperature model needs.
+- `rooms[].inner` and `area` keep the true floor polygon. Centreline polygons overstate the area
+  by up to 21 cm on outside walls.
+- `openings[].kind` is `window`, `door`, `double_door`, `panel` or `open`.
+- `outdoor[]` replaces `balcony`.
+
+### USD conventions
+
+- Stage: `metersPerUnit = 1`, `upAxis = "Z"`. USD `x` = plan `x` (east), USD `y` = −plan `y`
+  (north), `z` = height above the floor's `elevation`.
+- Prim paths: `/Flat/<floor>/Rooms/<room>`, `/Flat/<floor>/Walls/<wall>`,
+  `/Flat/<floor>/Openings/<id>`, `/Flat/<floor>/Contents/<id>`, `/Flat/<floor>/Devices/<id>`.
+- Walls are meshes extruded from the centreline at their thickness to the floor height, with
+  openings cut out.
+- Lights are UsdLux prims:
+  - `SphereLight` for bulbs;
+  - `RectLight` for strips and panels;
+  - `ShapingAPI` cones for spots.
+
+  Lumens convert to UsdLux intensity in the exporter.
+- Custom attributes:
+  - `ha:entity_id`, `ha:area_id`
+  - `floormap:lumens_max`, `floormap:mount` (ceiling, wall, floor, table, under, strip)
+  - `floormap:source` (tape, lidar, photo, assumed, placed)
+- Anchors: `rel floormap:anchor` targets the wall, floor, ceiling or item the prim sits on.
+  - On a wall: `floormap:offset` along the wall from its `a` node, plus `floormap:height`.
+  - On a floor or ceiling: the room's frame.
+  - On an item: that item's frame. The kitchen shelf strip (`light.tradfri_driver_30w`) anchors
+    to the shelf underside.
+- `geometry.usda` records the `plan.json` hash it was built from in its layer metadata.
+- Contents start as parametric boxes, which are enough for light occlusion and robot collision.
+  glTF or USDZ references replace them where appearance matters.
+
+## Home Assistant integration
+
+- `custom_components/floormap`, installed as one HACS integration.
+- `usd-core` in `requirements`. Wheels exist for HA's Python 3.14 on x86_64 and aarch64, at
+  about 40 MB.
+- The stage lives in `config/floormap/`. `.storage/floormap` holds only UI state: the last view per
+  dashboard and editor preferences.
+- Websocket API:
+  - `floormap/stage/get` returns the composed stage and each layer's content hash.
+  - `floormap/layer/save` takes a layer and the hash it was based on. It refuses the save if the
+    file changed since, and the client reloads and re-applies.
+  - `floormap/subscribe` pushes changes.
+- Writes are atomic: write a temp file, then rename.
+- A file watcher reloads the stage when Claude Code, git or an editor changes a layer.
+- The integration serves the card's JS through a static path and `add_extra_js_url`, so there is
+  no separate frontend resource to register.
+
+## Card
+
+- TypeScript, Lit, Vite.
+- SVG draws the section: walls, openings, contents footprints, device icons, labels.
+- A canvas layer under the SVG draws fields.
+- The section cut height defaults to 1.0 m, per floor. Contents below the cut draw as footprints.
+- Features:
+  - a view switcher;
+  - tapping a room zooms to it and lists its live entities;
+  - a floor switcher, shown only when there is more than one floor.
+- A view module is `{id, label, entities(filter), layers[], legend}`.
+
+### Views
+
+| View | Data | Rendering |
+|---|---|---|
+| Lights | state, brightness, colour (`rgb`, `xy`, `color_temp`) | floor-plane illuminance |
+| Temperature (rooms) | room temperature sensors | flat fill per room |
+| Temperature (model) | room sensors, outdoor temperature, `thermal.usda` | steady-state field |
+| Air | CO2, humidity | per-room fill and sensor dots |
+| Heat loss | `sensor.<room>_heat_loss` | W/K per m² of outside wall; replaces the ha-floorplan dashboard |
+
+- **Lights:**
+  - Lumens are `lumens_max × brightness / 255`, inverse-square with the cosine law from the mount
+    height to the floor plane.
+  - Strips are lines of sampled point sources.
+  - Each light's 2D visibility polygon is computed when walls, openings or its placement change.
+    Walls and contents above the floor block light, and open doorways pass it.
+  - A frame is an additive blend per lit light, clipped to its polygon, in linear light, then
+    tone-mapped. Redraws happen only on state changes.
+  - Hue room and zone groups are excluded: any light with an `entity_id` attribute is a group.
+  - `lumens_max` comes from a model lookup table. Lights missing from the table default to 800 lm
+    and are flagged.
+- **Temperature model:**
+  - A mesh over the plan, with each room pinned at its sensor reading.
+  - Outside walls lose heat to the outdoor temperature at the room's W/K.
+  - Party walls border heated neighbours. Open doorways couple rooms.
+  - The view is labelled as modelled.
+
+### Placement editor
+
+- Drag entities from an "unplaced" list onto the section.
+- Wall mounts snap to the nearest wall and store an anchor. Strips are drawn as polylines.
+- Height defaults by mount type.
+- Saves go to `devices.usda` or `contents.usda` through `floormap/layer/save`.
+
+## Claude Code access
+
+Claude Code edits the USDA layers in `config/floormap/` directly. Alternatively it uses the
+websocket API with the long-lived token in `secrets.yaml`. The file watcher and hash-checked saves
+keep both routes consistent.
+
+## Build order
+
+1. floorplan repo:
+   - move every input into `data/measurements.json`;
+   - add the centreline graph builder and its test;
+   - add openings with heights and sills;
+   - write the new `plan.json`;
+   - port `render.py` and HA's `scripts/flat_plan_svg.py`.
+2. USD exporter: `plan.json` → `geometry.usda`.
+3. floormap integration scaffold: stage in `config/floormap/`, websocket API, file watcher,
+   pytest on `pytest-homeassistant-custom-component`.
+4. Card shell: section render, view switcher, room zoom, live entity dots.
+5. Placement editor.
+6. Lights view: visibility polygons (unit-tested), then the canvas renderer. Then the Hue
+   entertainment-area position import.
+7. Temperature (rooms), Temperature (model), Air, Heat loss. Retire ha-floorplan.
+8. Dev harness page that replays recorded HA states, for checking the rendering without HA.
+
+## Measurements to take
+
+| Item | Why |
+|---|---|
+| Bedroom and kitchen depths, re-taped | tape leaves ~11 cm unexplained; `B_e` and `K_e` carry 3.6 cm residuals |
+| Hall wall thickness, at the living room door reveal | 0.25 m is a lidar estimate |
+| Interior and party wall thicknesses, at door reveals | 0.10 m and 0.20 m are assumed |
+| Bathroom walls `W_n`, `W_w`, `W_k`, `W_sk` | rest on the 2020 plan, sigma 9–12 cm |
+| Hall `H_sw` (front-door wall), `H_s1`; end cupboard `Y_n`, `Y_s` | sigma 8.5–9 cm |
+| Second bedroom `S_sw`, `S_s`, `S_w` | lidar only, sigma 5–8 cm |
+| Window offsets along their walls (8) | positions have no recorded source |
+| Door heights (8) | untaped |
+| Split point on `L_w` where the balcony meets the office | one face carries one thickness; the balcony stretch is exterior |
+| North bearing, from the OS building footprint | `north_deg` is null |
+
+## Open
+
+- Candidate: export the stage to NeonPlan 3D's building JSON through its websocket
+  `neonplan3d/building/save`, for its 3D view.
+- Candidate: a 3D view in the card.
+- Candidate: `UsdPhysics` collision on walls and contents for Mote simulation in Isaac Sim.
+- Browser USD loading: three.js `USDLoader` (r186+) or an own USDA parser for the authored
+  layers. Decided by testing a generated `devices.usda` against the loader.
