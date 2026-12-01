@@ -9,11 +9,28 @@ reads and edits it directly.
 
 | Repo | Owns |
 |---|---|
-| `~/Projects/floorplan` | the building shell: `measurements.json`, the TypeScript solver and survey editor packages, `plan.json`, the USD exporter, `plan.html` |
+| `~/Projects/floorplan` | the building shell: `measurements.json`, the Rust solver and USD crates (native and WebAssembly), the survey editor, `plan.json`, the USD exporter, `plan.html` |
 | `~/Projects/floormap` | the HA integration, the card, the authored USD layers' schema; bundles the survey editor |
 
 Both are local git repositories. floorplan works without Home Assistant. floormap takes its
-editor package as a `file:` dependency.
+editor package and the WebAssembly packages as `file:` dependencies.
+
+## Languages
+
+Rust, compiled natively and to WebAssembly, wherever the work is computation. TypeScript or Python
+only where the host requires it.
+
+| Component | Language |
+|---|---|
+| Solver, `check()`, centreline graph | Rust: native CLI `floorplan`, WebAssembly `packages/solver-wasm` |
+| USD read and write: exporter and authored layers | Rust, on the `openusd` crate: native and WebAssembly |
+| Light visibility polygons and illuminance; steady-state temperature solve | Rust → WebAssembly, called by the card |
+| Editor and card UI, snapping, edit commands | TypeScript, Lit |
+| HA integration | Python (HA requirement): stores layer files, checks hashes, watches files; parses no USD |
+| `render.py`, HA `flat_plan_svg.py`, `lidar_lines.py` | Python, until replaced: `flat_plan_svg.py` goes when the heat-loss view moves to the card |
+
+Python `usd-core` is a dev-only test oracle. Every USD file the Rust crate writes must open in
+`Usd.Stage.Open` and pass `ComplianceChecker`.
 
 ## Data model
 
@@ -70,10 +87,10 @@ copies in `solver.py` and `render.py`. Every value carries a `source`: `tape`, `
 Taped furniture sizes do not belong here. They go on the item in `contents.usda` with
 `source = "tape"`. `measurements.json` holds only what the solver fits jointly.
 
-### Solver (`packages/solver`, TypeScript)
+### Solver (`crates/solver`, Rust)
 
-- One solver, with no DOM. It runs under Node (`pnpm solve`, `pnpm check`), in the survey editor,
-  and in floormap.
+- One solver. It runs as the native CLI (`floorplan solve`, `floorplan check`), and as
+  WebAssembly in the survey editor and in floormap.
 - Unknowns: room corners on the inner wall faces (tape and lidar measure faces), the parameters,
   and the occupancy-map transform.
 - Weighted least squares (Levenberg–Marquardt). CAD solvers reject noisy, conflicting
@@ -202,8 +219,8 @@ Vite page. floormap bundles the same component.
 ## Home Assistant integration
 
 - `custom_components/floormap`, installed as one HACS integration.
-- `usd-core` in `requirements`. Wheels exist for HA's Python 3.14 on x86_64 and aarch64, at
-  about 40 MB.
+- No USD library. The integration treats layers as files. The card reads and edits them through
+  the Rust `openusd` WebAssembly module, and the integration stores the result.
 - The stage lives in `config/floormap/`. `.storage/floormap` holds only UI state: the last view per
   dashboard and editor preferences.
 - Websocket API:
@@ -218,7 +235,8 @@ Vite page. floormap bundles the same component.
 
 ## Card
 
-- TypeScript, Lit, Vite.
+- TypeScript, Lit, Vite. Computation (USD, visibility polygons, the temperature solve) is in
+  Rust WebAssembly modules.
 - SVG draws the section: walls, openings, contents footprints, device icons, labels.
 - A canvas layer under the SVG draws fields.
 - The section cut height defaults to 1.0 m, per floor. Contents below the cut draw as footprints.
@@ -270,7 +288,7 @@ keep both routes consistent.
 
 ## Build order
 
-1. floorplan (task 764): `measurements.json`, TypeScript solver with parity against `solver.py`,
+1. floorplan (task 764): `measurements.json`, Rust solver (native + WebAssembly) with parity against `solver.py`,
    parameters, the `L_w` split, `check()`.
 2. floorplan, in parallel once step 1 lands:
    - the survey editor, component and standalone app (task 765);
@@ -289,7 +307,7 @@ keep both routes consistent.
 
 ## Measurements to take
 
-`pnpm check` generates the list. The estimate from the current solver with plan-image lengths off
+`floorplan check` generates the list. The estimate from the current solver with plan-image lengths off
 and thicknesses fixed, at 5 cm:
 
 - 8 wall lengths: `W_w`, `Y_w`, `S_s`, `H_s2`, `Y_n`, `H_s1`, `S_sw`, `S_e`.
@@ -306,5 +324,4 @@ and thicknesses fixed, at 5 cm:
   `neonplan3d/building/save`, for its 3D view.
 - Candidate: a 3D view in the card.
 - Candidate: `UsdPhysics` collision on walls and contents for Mote simulation in Isaac Sim.
-- Browser USD loading: three.js `USDLoader` (r186+) or an own USDA parser for the authored
-  layers. Decided by testing a generated `devices.usda` against the loader.
+- Candidate: replace `render.py`'s `plan.html` with a read-only view of the survey editor.
