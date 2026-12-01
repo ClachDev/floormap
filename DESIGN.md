@@ -9,10 +9,11 @@ reads and edits it directly.
 
 | Repo | Owns |
 |---|---|
-| `~/Projects/floorplan` | the building shell: measurements, solver, `plan.json`, the USD exporter, `plan.html` |
-| `~/Projects/floormap` | the HA integration, the card, the authored USD layers' schema |
+| `~/Projects/floorplan` | the building shell: `measurements.json`, the TypeScript solver and survey editor packages, `plan.json`, the USD exporter, `plan.html` |
+| `~/Projects/floormap` | the HA integration, the card, the authored USD layers' schema; bundles the survey editor |
 
-Both are local git repositories.
+Both are local git repositories. floorplan works without Home Assistant. floormap takes its
+editor package as a `file:` dependency.
 
 ## Data model
 
@@ -40,30 +41,54 @@ measurements.json ─solver─► plan.json ─export─► geometry.usda ─┐
 
 ### `measurements.json` (floorplan repo, `data/`)
 
-The single input to the solver. It replaces `survey.json` and the hand copies in `solver.py` and
-`render.py`. Every value carries a `source`: `tape`, `lidar`, `photo` or `assumed`.
+The single input to the solver, in CAD sketch vocabulary. It replaces `survey.json` and the hand
+copies in `solver.py` and `render.py`. Every value carries a `source`: `tape`, `site`, `assumed`,
+`unknown`, or a reference id.
 
 | Key | Holds |
 |---|---|
-| `ceiling` | storey height (2.426 m, taped) |
+| `parameters` | named values the solver estimates, each with a prior, sigma and source: wall thicknesses (`t_ext`, `t_int`, `t_party`, `t_stair`, `t_hall`), the slant angle `alpha`, `ceiling`, `door_height` |
 | `rooms` | name, HA `area_id`, corner ids in order |
-| `faces` | from/to corner, direction class (H, V, slant A, square-to-slant B, F), taped length, wall thickness |
-| `walls` | face pairs that form one wall, and the wall `kind` |
-| `offsets` | taped face-to-face and face-to-point distances, with sigma |
+| `faces` | from/to corner, room, thickness parameter, `kind` (exterior, party, stair, interior) |
+| `constraints` | horizontal, vertical, angle (to a parameter), parallel_offset (a thickness parameter apart), collinear; each with `basis` and `source` |
+| `dimensions` | taped lengths and face-to-face distances, with sigma |
 | `openings` | face, corner measured from, offset, width, height, sill, kind, swing; source per field |
-| `lidar` | map file and fitted segments, each assigned to a face |
-| `photo` | 2020-plan image and pixel picks per corner |
-| `outdoor` | outdoor areas by corner ids, with a `kind` |
+| `references` | evidence images: `plan_image` (e.g. the 2020 home-report plan: corner pixel picks, scale anchors, printed areas) and `occupancy_map` (e.g. a Mote lidar map: wall segments per face), each with its own sigma |
+| `outdoor` | outdoor areas with a `kind` |
+| `unresolved` | raw survey values whose meaning is not yet known |
+
+- Constraint `basis`:
+  - `observed`: applied at the default sigma.
+  - `assumed`: applied at its own stated sigma, with a note.
+  - `candidate`: stored, not applied.
+- Nothing is implicit. The solver applies only listed constraints. "Collinear walls share a
+  thickness" is expressed by the walls referencing one thickness parameter.
+- A thickness that cannot be taped (no opening through the wall) is an `assumed` parameter with a
+  sigma, not a failure.
 
 Taped furniture sizes do not belong here. They go on the item in `contents.usda` with
 `source = "tape"`. `measurements.json` holds only what the solver fits jointly.
 
-### Solver
+### Solver (`packages/solver`, TypeScript)
 
-- Unknowns stay as room corners on the inner wall faces. Tape and lidar measure faces.
-- Constraints and weights are unchanged: direction (2 mm), tape (1 cm), wall pairs parallel and a
-  thickness apart (5 mm), lidar lines after a solved similarity transform (10 cm), 2020-plan
-  lengths as priors (12 cm).
+- One solver, with no DOM. It runs under Node (`pnpm solve`, `pnpm check`), in the survey editor,
+  and in floormap.
+- Unknowns: room corners on the inner wall faces (tape and lidar measure faces), the parameters,
+  and the occupancy-map transform.
+- Weighted least squares (Levenberg–Marquardt). CAD solvers reject noisy, conflicting
+  measurements; least squares turns them into residuals.
+  - Default sigmas: direction 2 mm, tape 1 cm, wall offsets 5 mm.
+  - References carry their own sigma: 12 cm for the 2020 plan, 10 cm for the August lidar map.
+- Completeness check (`check()`):
+  - It solves with `plan_image` lengths switched off. Plan images are scaffolding, not evidence:
+    their errors are systematic. Their relations stay on.
+  - It classifies every face length, parameter and opening field as measured, derived, assumed or
+    missing.
+  - The survey is complete when every one is within `settings.complete_sigma` (5 cm), and no
+    assumption pushes an inside face past it.
+  - Failures come with suggested readings, chosen greedily by rank-1 covariance updates, with
+    alternatives.
+  - It also lists unverified relations (sourced only from a plan image) and candidate constraints.
 - After the solve, a graph builder computes the wall centrelines:
   1. Offset each face outwards by half its wall thickness.
   2. Intersect neighbouring offset lines to get centreline corners.
@@ -138,6 +163,29 @@ The numbers in the example are illustrative, not solver output.
 - Contents start as parametric boxes, which are enough for light occlusion and robot collision.
   glTF or USDZ references replace them where appearance matters.
 
+## Survey editor (floorplan repo)
+
+`packages/editor` is a Lit web component, `<floorplan-editor>`. `app/` wraps it as a standalone
+Vite page. floormap bundles the same component.
+
+- Underlays: the occupancy map and plan images, each toggleable, placed by the solved transforms.
+- Sketching: add rooms by clicking corners, split edges, delete. Dragging a corner moves only its
+  free degrees of freedom; the solve runs on release.
+- Constraints: select faces and apply a constraint kind with its basis and source. Constraints
+  show as glyphs.
+- Dimensions: select a face or a face pair and type the taped value. Unmeasured lengths show as
+  reference dimensions with their sigma.
+- Colour by uncertainty: black at or under `complete_sigma`, blue above, red for a residual over
+  3σ.
+- Openings: placed on a face, with offset, width, height, sill and swing.
+- "Next reading" panel: the `check()` list. Selecting an item highlights the wall and takes the
+  value.
+- Phone and desktop:
+  - The phone layout is the next-reading panel plus a zoomable plan, for taping in the room.
+  - The desktop adds sketching and constraint editing.
+- Saving: the Vite dev server writes `data/measurements.json`; `--host` serves it to a phone on
+  the LAN.
+
 ## Home Assistant integration
 
 - `custom_components/floormap`, installed as one HACS integration.
@@ -209,36 +257,35 @@ keep both routes consistent.
 
 ## Build order
 
-1. floorplan repo:
-   - move every input into `data/measurements.json`;
-   - add the centreline graph builder and its test;
-   - add openings with heights and sills;
-   - write the new `plan.json`;
-   - port `render.py` and HA's `scripts/flat_plan_svg.py`.
-2. USD exporter: `plan.json` → `geometry.usda`.
-3. floormap integration scaffold: stage in `config/floormap/`, websocket API, file watcher,
+1. floorplan (task 764): `measurements.json`, TypeScript solver with parity against `solver.py`,
+   parameters, the `L_w` split, `check()`.
+2. floorplan, in parallel once step 1 lands:
+   - the survey editor (component and standalone app);
+   - `plan.json` v0: centreline graph, openings, outdoor; port `render.py` and HA's
+     `scripts/flat_plan_svg.py`.
+3. Survey the readings `check()` lists, using the editor.
+4. USD exporter: `plan.json` → `geometry.usda`.
+5. floormap integration scaffold: stage in `config/floormap/`, websocket API, file watcher,
    pytest on `pytest-homeassistant-custom-component`.
-4. Card shell: section render, view switcher, room zoom, live entity dots.
-5. Placement editor.
-6. Lights view: visibility polygons (unit-tested), then the canvas renderer. Then the Hue
+6. Card shell: section render, view switcher, room zoom, live entity dots.
+7. Placement editor.
+8. Lights view: visibility polygons (unit-tested), then the canvas renderer. Then the Hue
    entertainment-area position import.
-7. Temperature (rooms), Temperature (model), Air, Heat loss. Retire ha-floorplan.
-8. Dev harness page that replays recorded HA states, for checking the rendering without HA.
+9. Temperature (rooms), Temperature (model), Air, Heat loss. Retire ha-floorplan.
+10. Dev harness page that replays recorded HA states, for checking the rendering without HA.
 
 ## Measurements to take
 
-| Item | Why |
-|---|---|
-| Bedroom and kitchen depths, re-taped | tape leaves ~11 cm unexplained; `B_e` and `K_e` carry 3.6 cm residuals |
-| Hall wall thickness, at the living room door reveal | 0.25 m is a lidar estimate |
-| Interior and party wall thicknesses, at door reveals | 0.10 m and 0.20 m are assumed |
-| Bathroom walls `W_n`, `W_w`, `W_k`, `W_sk` | rest on the 2020 plan, sigma 9–12 cm |
-| Hall `H_sw` (front-door wall), `H_s1`; end cupboard `Y_n`, `Y_s` | sigma 8.5–9 cm |
-| Second bedroom `S_sw`, `S_s`, `S_w` | lidar only, sigma 5–8 cm |
-| Window offsets along their walls (8) | positions have no recorded source |
-| Door heights (8) | untaped |
-| Split point on `L_w` where the balcony meets the office | one face carries one thickness; the balcony stretch is exterior |
-| North bearing, from the OS building footprint | `north_deg` is null |
+`pnpm check` generates the list. The estimate from the current solver with plan-image lengths off
+and thicknesses fixed, at 5 cm:
+
+- 8 wall lengths: `W_w`, `Y_w`, `S_s`, `H_s2`, `Y_n`, `H_s1`, `S_sw`, `S_e`.
+- 7 window offsets.
+- `door_height`.
+- Thickness reveals where an opening allows: living/office, hall wall, kitchen/hall,
+  bathroom/hall, front door.
+- Bedroom and kitchen depths, re-taped: tape leaves about 11 cm unexplained.
+- North bearing, from the OS building footprint.
 
 ## Open
 
