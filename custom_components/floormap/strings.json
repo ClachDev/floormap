@@ -1,0 +1,12 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "description": "Store the floor model in config/floormap/."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "floormap is already set up."
+    }
+  }
+}
