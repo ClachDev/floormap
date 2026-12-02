@@ -309,8 +309,7 @@ keep both routes consistent.
    pytest on `pytest-homeassistant-custom-component`.
 6. Card shell (task 770): section render, view switcher, room zoom, live entity dots.
 7. Placement editor and Hue entertainment-area import (task 771).
-8. Lights view: visibility polygons (unit-tested), then the canvas renderer. Then the Hue
-   entertainment-area position import.
+8. Lights view: visibility polygons (unit-tested), then the canvas renderer.
 9. Temperature (rooms), Temperature (model), Air, Heat loss. Retire ha-floorplan.
 10. Dev harness page that replays recorded HA states, for checking the rendering without HA.
 
