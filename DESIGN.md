@@ -307,7 +307,7 @@ keep both routes consistent.
 4. USD exporter: `plan.json` → `geometry.usda` (task 768).
 5. floormap integration scaffold (task 769): stage in `config/floormap/`, websocket API, file watcher,
    pytest on `pytest-homeassistant-custom-component`.
-6. Card shell: section render, view switcher, room zoom, live entity dots.
+6. Card shell (task 770): section render, view switcher, room zoom, live entity dots.
 7. Placement editor.
 8. Lights view: visibility polygons (unit-tested), then the canvas renderer. Then the Hue
    entertainment-area position import.
