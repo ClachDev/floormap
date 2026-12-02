@@ -279,7 +279,8 @@ Vite page. floormap bundles the same component.
     `u_value` in `thermal.usda`, otherwise the room's fitted W/K from its heat-loss sensor.
   - The view shows each room's sum of U × A against its fitted W/K. A gap points at a survey
     error or at air leakage.
-  - Party walls border heated neighbours. Open doorways couple rooms.
+  - Party walls are adiabatic (heated neighbour). Stair walls lose heat to `floormap:stair_temp`
+    in `thermal.usda`, assumed 14 °C until a landing sensor exists. Open doorways couple rooms.
   - The view is labelled as modelled.
 
 ### Placement editor
@@ -311,8 +312,8 @@ keep both routes consistent.
 7. Placement editor and Hue entertainment-area import (task 771).
 8. Lights view: visibility polygons (unit-tested), then the canvas renderer (task 772).
    Michael places the devices and contents with the editor (task 773).
-9. Temperature (rooms), Temperature (model), Air, Heat loss. Retire ha-floorplan.
-10. Dev harness page that replays recorded HA states, for checking the rendering without HA.
+9. Temperature (rooms), Temperature (model), Air, Heat loss; retire ha-floorplan (task 774).
+   The dev harness that replays recorded HA states ships with the card shell (task 770).
 
 ## Measurements to take
 
